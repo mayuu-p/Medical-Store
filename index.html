@@ -346,11 +346,11 @@
 
                 <form class="auth-form" id="loginForm" novalidate>
                     <h2>Secure Terminal Access</h2>
-                    <p class="lead">Authenticate with your registered store credentials.</p>
+                    <p class="lead">Sign in with your registered email and password.</p>
                     <div class="field">
-                        <label class="field-label" for="loginMobile">Registered Mobile Number</label>
-                        <input class="input" id="loginMobile" inputmode="numeric" maxlength="10" placeholder="10-digit mobile number" autocomplete="username" />
-                        <span class="err" id="errLoginMobile"></span>
+                        <label class="field-label" for="loginEmail">Email Address</label>
+                        <input class="input" id="loginEmail" type="email" placeholder="you@example.com" autocomplete="username" />
+                        <span class="err" id="errLoginEmail"></span>
                     </div>
                     <div class="field">
                         <label class="field-label" for="loginPassword">Store Password</label>
@@ -377,7 +377,12 @@
                         <span class="err" id="errRegLicense"></span>
                     </div>
                     <div class="field">
-                        <label class="field-label" for="regMobile">Unique Mobile Number</label>
+                        <label class="field-label" for="regEmail">Email Address</label>
+                        <input class="input" id="regEmail" type="email" placeholder="you@example.com" autocomplete="email" />
+                        <span class="err" id="errRegEmail"></span>
+                    </div>
+                    <div class="field">
+                        <label class="field-label" for="regMobile">Mobile Number (optional)</label>
                         <input class="input" id="regMobile" inputmode="numeric" maxlength="10" placeholder="10-digit Indian mobile number" />
                         <span class="err" id="errRegMobile"></span>
                     </div>
@@ -878,10 +883,25 @@
 
         // ---------- STORAGE ----------
         class Storage {
-            static save(k, d) { try { localStorage.setItem(k, JSON.stringify(d)); return true; } catch (e) { return false; } }
-            static get(k, f = null) { try { const r = localStorage.getItem(k); if (r === null || r === "undefined") return f;
+            static key(k) {
+                if (k === CONFIG.KEYS.SESSION) return k;
+                const email = AppState.currentUser?.email;
+                return email ? `${k}::${email.toLowerCase()}` : k;
+            }
+            static save(k, d) { try { localStorage.setItem(Storage.key(k), JSON.stringify(d)); return true; } catch (e) { return false; } }
+            static get(k, f = null) { try { const r = localStorage.getItem(Storage.key(k)); if (r === null || r === "undefined") return f;
                     const p = JSON.parse(r); return p === null || p === undefined ? f : p; } catch (e) { return f; } }
-            static remove(k) { try { localStorage.removeItem(k); } catch (e) {} }
+            static remove(k) { try { localStorage.removeItem(Storage.key(k)); } catch (e) {} }
+            static migrateLegacy() {
+                const keys = [CONFIG.KEYS.INVENTORY, CONFIG.KEYS.INVOICES, CONFIG.KEYS.COUNTER, CONFIG.KEYS.STORE_NAME, CONFIG.KEYS.RETURNS];
+                for (const k of keys) {
+                    const target = Storage.key(k);
+                    if (localStorage.getItem(target) === null) {
+                        const legacy = localStorage.getItem(k);
+                        if (legacy !== null) localStorage.setItem(target, legacy);
+                    }
+                }
+            }
         }
 
         // ---------- TOAST ----------
@@ -1179,32 +1199,57 @@
 
         // ---------- AUTH ----------
         class Auth {
+            static accounts() { try { return JSON.parse(localStorage.getItem("med_erp_accounts") || "[]"); } catch { return []; } }
+            static saveAccounts(list) { localStorage.setItem("med_erp_accounts", JSON.stringify(list)); }
             static getProfile() { return Storage.get(CONFIG.KEYS.PROFILE, null); }
-            static hasProfile() { const p = Auth.getProfile(); return !!(p && p.mobile); }
-            static register({ ownerName, drugLicense, mobile, password }) {
-                const p = { ownerName: ownerName.trim(), drugLicense: drugLicense.trim().toUpperCase(), mobile: Utils
-                        .digits(mobile), password: Utils.hash(password), registeredAt: new Date().toISOString() };
+            static hasProfile() { return Auth.accounts().length > 0; }
+            static register({ ownerName, drugLicense, mobile, email, password }) {
+                email = String(email || "").trim().toLowerCase();
+                const accounts = Auth.accounts();
+                if (accounts.some(a => a.email === email)) return { error: "This email is already registered." };
+                const p = { ownerName: ownerName.trim(), drugLicense: drugLicense.trim().toUpperCase(),
+                    mobile: Utils.digits(mobile || ""), email, password: Utils.hash(password),
+                    registeredAt: new Date().toISOString() };
+                accounts.push({ email, ownerName: p.ownerName, drugLicense: p.drugLicense, mobile: p.mobile });
+                Auth.saveAccounts(accounts);
+                Auth.startSession(p);
                 Storage.save(CONFIG.KEYS.PROFILE, p);
+                Storage.migrateLegacy();
                 return p;
             }
-            static login(mobile, password) {
-                const p = Auth.getProfile();
-                if (!p) return { ok: false, reason: "no-profile" };
-                if (Utils.digits(mobile) !== p.mobile) return { ok: false, reason: "mobile" };
-                if (Utils.hash(password) !== p.password) return { ok: false, reason: "password" };
+            static login(email, password) {
+                email = String(email || "").trim().toLowerCase();
+                const account = Auth.accounts().find(a => a.email === email);
+                if (!account) return { ok: false, reason: "email" };
+                AppState.currentUser = { email, ownerName: account.ownerName, mobile: account.mobile || "", drugLicense: account.drugLicense || "" };
+                const p = Storage.get(CONFIG.KEYS.PROFILE, null);
+                if (!p) { AppState.currentUser = null; return { ok: false, reason: "profile" }; }
+                if (Utils.hash(password) !== p.password) { AppState.currentUser = null; return { ok: false, reason: "password" }; }
                 Auth.startSession(p);
                 return { ok: true, profile: p };
             }
-            static startSession(p) { Storage.save(CONFIG.KEYS.SESSION, { mobile: p.mobile, ownerName: p.ownerName,
-                    loginAt: new Date().toISOString() });
-                AppState.currentUser = { ownerName: p.ownerName, mobile: p.mobile, drugLicense: p.drugLicense }; }
-            static restore() { const s = Storage.get(CONFIG.KEYS.SESSION, null); const p = Auth.getProfile(); if (!s || !p ||
-                    s.mobile !== p.mobile) return false;
-                AppState.currentUser = { ownerName: p.ownerName, mobile: p.mobile, drugLicense: p.drugLicense }; return true; }
-            static logout() { Storage.remove(CONFIG.KEYS.SESSION);
+            static startSession(p) {
+                AppState.currentUser = { email: p.email, ownerName: p.ownerName, mobile: p.mobile || "", drugLicense: p.drugLicense || "" };
+                Storage.save(CONFIG.KEYS.SESSION, { email: p.email, loginAt: new Date().toISOString() });
+            }
+            static restore() {
+                let s = null;
+                try { s = JSON.parse(localStorage.getItem(CONFIG.KEYS.SESSION) || "null"); } catch {}
+                if (!s?.email) return false;
+                const account = Auth.accounts().find(a => a.email === s.email);
+                if (!account) return false;
+                AppState.currentUser = { email: account.email, ownerName: account.ownerName, mobile: account.mobile || "", drugLicense: account.drugLicense || "" };
+                const p = Storage.get(CONFIG.KEYS.PROFILE, null);
+                if (!p) { AppState.currentUser = null; return false; }
+                AppState.currentUser = { email: p.email, ownerName: p.ownerName, mobile: p.mobile || "", drugLicense: p.drugLicense || "" };
+                return true;
+            }
+            static logout() {
+                Storage.remove(CONFIG.KEYS.SESSION);
                 AppState.currentUser = null;
                 AppState.cart = [];
-                AppState.discountPercent = 0; }
+                AppState.discountPercent = 0;
+            }
         }
 
         // ---------- BILLING ----------
@@ -1985,9 +2030,12 @@
         // ---------- APP ----------
         class App {
             static init() {
-                Inventory.load();
-                InvoiceManager.load();
-                AppState.storeName = Storage.get(CONFIG.KEYS.STORE_NAME, "MEDICAL STORE");
+                const restored = Auth.restore();
+                if (restored) {
+                    Inventory.load();
+                    InvoiceManager.load();
+                    AppState.storeName = Storage.get(CONFIG.KEYS.STORE_NAME, "MEDICAL STORE");
+                }
                 App.bindAuth();
                 App.bindShell();
                 App.bindPOS();
@@ -2010,7 +2058,7 @@
                     setInterval(tick, 1000);
                 };
                 UI.startClock();
-                if (Auth.restore()) { UI.showApp();
+                if (restored) { UI.showApp();
                     Toast.info("Session restored", `Welcome ${AppState.currentUser.ownerName}`); } else { UI
                     .showAuth();
                     UI.setAuthTab(Auth.hasProfile() ? "login" : "register"); }
@@ -2019,52 +2067,50 @@
             static bindAuth() {
                 document.getElementById("tabLogin").addEventListener("click", () => UI.setAuthTab("login"));
                 document.getElementById("tabRegister").addEventListener("click", () => UI.setAuthTab("register"));
-                document.getElementById("goRegister").addEventListener("click", e => { e.preventDefault();
-                    UI.setAuthTab("register"); });
-                document.getElementById("goLogin").addEventListener("click", e => { e.preventDefault();
-                    UI.setAuthTab("login"); });
-                ["loginMobile", "regMobile"].forEach(id => {
-                    document.getElementById(id).addEventListener("input", e => { e.target.value = Utils.digits(e
-                            .target.value).slice(0, 10); });
-                });
+                document.getElementById("goRegister").addEventListener("click", e => { e.preventDefault(); UI.setAuthTab("register"); });
+                document.getElementById("goLogin").addEventListener("click", e => { e.preventDefault(); UI.setAuthTab("login"); });
+                ["loginEmail", "regEmail"].forEach(id => document.getElementById(id).addEventListener("input", e => { e.target.value = e.target.value.trimStart(); }));
+                document.getElementById("regMobile").addEventListener("input", e => { e.target.value = Utils.digits(e.target.value).slice(0, 10); });
                 document.getElementById("registerForm").addEventListener("submit", e => {
                     e.preventDefault();
                     const ownerName = document.getElementById("regName").value.trim();
                     const drugLicense = document.getElementById("regLicense").value.trim();
+                    const email = document.getElementById("regEmail").value.trim().toLowerCase();
                     const mobile = Utils.digits(document.getElementById("regMobile").value);
                     const password = document.getElementById("regPassword").value;
                     let ok = true;
                     const set = (id, msg) => { UI.setError(id, msg); if (msg) ok = false; };
                     set("regName", ownerName.length < 3 ? "Owner name min 3 chars" : "");
                     set("regLicense", drugLicense.length < 6 ? "License min 6 chars" : "");
-                    set("regMobile", Utils.isValidMobile(mobile) ? "" : "Valid 10-digit mobile required");
-                    set("regPassword", password.length < 6 ? "Password min 6 chars" : "");
+                    set("regEmail", /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? "" : "Enter a valid email address");
+                    set("regMobile", mobile && !Utils.isValidMobile(mobile) ? "Enter a valid 10-digit mobile or leave blank" : "");
+                    set("regPassword", password.length < 8 ? "Password min 8 characters" : "");
                     if (!ok) { Toast.error("Registration failed"); return; }
-                    const p = Auth.register({ ownerName, drugLicense, mobile, password });
-                    Auth.startSession(p);
+                    const p = Auth.register({ ownerName, drugLicense, mobile, email, password });
+                    if (p.error) { UI.setError("regEmail", p.error); Toast.error("Registration failed", p.error); return; }
+                    Inventory.load(); InvoiceManager.load();
                     document.getElementById("registerForm").reset();
                     UI.showApp();
                     Toast.success("Registered", `Welcome ${p.ownerName}`);
                 });
                 document.getElementById("loginForm").addEventListener("submit", e => {
                     e.preventDefault();
-                    const mobile = Utils.digits(document.getElementById("loginMobile").value);
+                    const email = document.getElementById("loginEmail").value.trim().toLowerCase();
                     const password = document.getElementById("loginPassword").value;
                     let ok = true;
                     const set = (id, msg) => { UI.setError(id, msg); if (msg) ok = false; };
-                    set("loginMobile", Utils.isValidMobile(mobile) ? "" : "Valid mobile required");
-                    set("loginPassword", password.length < 6 ? "Password min 6 chars" : "");
+                    set("loginEmail", /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? "" : "Enter a valid email address");
+                    set("loginPassword", password.length >= 8 ? "" : "Password min 8 characters");
                     if (!ok) return;
-                    const res = Auth.login(mobile, password);
+                    const res = Auth.login(email, password);
                     if (!res.ok) {
-                        if (res.reason === "no-profile") { Toast.error("No profile", "Register first.");
-                            UI.setAuthTab("register"); } else if (res.reason === "mobile") { UI.setError(
-                                "loginMobile", "Mobile not registered");
-                            Toast.error("Auth failed", "Mobile not recognised."); } else { UI.setError(
-                                "loginPassword", "Wrong password");
-                            Toast.error("Auth failed", "Incorrect password."); }
+                        if (res.reason === "email") { UI.setError("loginEmail", "Email not registered"); Toast.error("Auth failed", "Create an account first."); }
+                        else if (res.reason === "profile") { Toast.error("Profile unavailable", "Please register again."); }
+                        else { UI.setError("loginPassword", "Wrong password"); Toast.error("Auth failed", "Incorrect password."); }
                         return;
                     }
+                    Inventory.load(); InvoiceManager.load();
+                    AppState.storeName = Storage.get(CONFIG.KEYS.STORE_NAME, "MEDICAL STORE");
                     document.getElementById("loginForm").reset();
                     UI.showApp();
                     Toast.success("Access granted", `Welcome ${res.profile.ownerName}`);
