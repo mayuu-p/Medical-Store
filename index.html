@@ -2379,9 +2379,8 @@
                             profile.password = Utils.hash(newPwd);
                         }
                         Storage.save(CONFIG.KEYS.PROFILE, profile);
-                        AppState.currentUser = { ownerName: owner, mobile: mobile, drugLicense: license };
-                        Storage.save(CONFIG.KEYS.SESSION, { mobile: mobile, ownerName: owner, loginAt: new Date()
-                                .toISOString() });
+                        AppState.currentUser = { email: profile.email, ownerName: owner, mobile: mobile, drugLicense: license };
+                        Storage.save(CONFIG.KEYS.SESSION, { email: profile.email, loginAt: new Date().toISOString() });
                     }
 
                     document.getElementById("settingsCurrentPassword").value = "";
